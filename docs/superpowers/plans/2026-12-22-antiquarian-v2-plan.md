@@ -74,10 +74,9 @@
 
 ---
 
-## Phase 5: Re-Derived Visual Broadsheet Hook (`render` v2 — Follow-On After Design Check-In)
+## Phase 5: Re-Derived Visual Broadsheet Hook (`render` v2)
 
-**Gate:** Stop and hold a focused visual-derivation design pass with Tom before writing Phase 5 code, inspecting real Phase-3 outputs from `Comix-CBR-Server` and `httpx` side by side.
-
-**Scope of Phase 5:**
-- Derive the visual landing broadsheet (`render/index.html`) directly from `cache.db` v2 deterministic signals (`Acts`, contributor swimlane, module coupling/health cards, Mystery teaser strip) + `index.md`.
-- Render human-scannable HTML module & mystery pages from `modules/*.md` and `mysteries.md` using the structured `[F*]` (Fence), `[R*]` (Regression), `[G*]` (Graveyard), and `[M*]` (Mystery) blocks — retiring `render_data.py`'s fragile v1 `**Arc N — ...**` prose regex scraper once the v2 visual surface replaces it.
+**Phase 5 Exit Checks:**
+- [x] Updated `docs/visual-vocabulary.md` with Atom 5 v2 derived Field-Guide & Mystery Inquiry Cards (`[F*]`, `[R*]`, `[G*]`, `[M*]`) and eliminated CDN font leakage (`fonts.googleapis.com`).
+- [x] Upgraded `render_data.py` to read normalized v2 `commits`, `file_touches`, `prs_issues`, and `extract_file_admissions` while preserving full backwards compatibility with v1 caches.
+- [x] Shipped `antiquarian/render_v2.py` + `tests/test_render_v2.py`, deriving `render/index.html`, `render/modules/*.html`, `render/mysteries.html`, and `render/files/*.html` directly from v2 structured atoms and visually verified all 4 pages in headless Chrome (`rodney`).

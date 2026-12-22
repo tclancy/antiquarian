@@ -667,7 +667,7 @@ def _render_masthead_reference(timeline: dict) -> str:
     height = 90
     full_start = _iso_to_dt(timeline["full_span"]["start"])
     full_end = _iso_to_dt(timeline["full_span"]["end"])
-    full_span = (full_end - full_start).total_seconds()
+    full_span = max(1.0, (full_end - full_start).total_seconds())
     margin_left = 30
     margin_right = 30
     chart_w = width - margin_left - margin_right
@@ -744,7 +744,7 @@ def _atom_timeline_strip(
     h = 26
     full_start = _iso_to_dt(timeline["full_span"]["start"])
     full_end = _iso_to_dt(timeline["full_span"]["end"])
-    full_span = (full_end - full_start).total_seconds()
+    full_span = max(1.0, (full_end - full_start).total_seconds())
 
     def sx(dt: datetime) -> float:
         return margin_left + (dt - full_start).total_seconds() / full_span * chart_w
