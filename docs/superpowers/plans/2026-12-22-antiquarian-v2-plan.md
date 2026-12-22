@@ -70,7 +70,7 @@
 - Tests: `tests/test_why_command.py`.
 
 **Phase 4 Exit Checks:**
-- [ ] `uv run antiquarian why server.py:_open_issue_file --repo ../Comix-CBR-Server` runs `git log -L` over `_open_issue_file`, executes `1` LLM call, writes `.antiquarian/files/server.py___open_issue_file.md` (`<= 400` words), and reuses the cached dossier on a second invocation when `HEAD` hasn't moved.
+- [x] `uv run antiquarian why server.py:_open_issue_file --repo ../Comix-CBR-Server` runs `git log -L` over `_open_issue_file`, executes `1` LLM call, writes `.antiquarian/files/server.py___open_issue_file.md` (`<= 400` words), and reuses the cached dossier on a second invocation when `HEAD` hasn't moved.
 
 ---
 

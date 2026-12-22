@@ -28,6 +28,7 @@ from antiquarian.pipeline import (
     generate_file_story,
     render_broadsheet_site,
 )
+from antiquarian.why import WhyTargetError, generate_why_dossier
 from antiquarian.prs import parse_github_repo_url
 from antiquarian.selection import select_files
 
@@ -143,6 +144,41 @@ def story(
 
     _archive_cache(repo_path)
     typer.echo(narrative)
+
+
+@app.command()
+def why(
+    target: str = typer.Argument(
+        ..., help="File path or <file>:<symbol> (e.g. server.py:_open_issue_file)."
+    ),
+    repo: str = typer.Option(".", help="Path to the git repository."),
+    no_cache: bool = typer.Option(False, "--no-cache", help="Bypass the SQLite cache."),
+    no_prs: bool = typer.Option(
+        False, "--no-prs", help="Skip PR description fetching via gh."
+    ),
+    backend: str = typer.Option("", "--backend", help=_BACKEND_HELP),
+) -> None:
+    """Reconstruct the HEAD-backward Why for a single file or function/class symbol."""
+    repo_path = Path(repo).resolve()
+    resolved_backend = _resolve_backend(backend or None)
+
+    try:
+        result = generate_why_dossier(
+            repo_path,
+            target,
+            use_cache=not no_cache,
+            fetch_prs=not no_prs,
+            log=_stderr,
+            backend=resolved_backend,
+        )
+    except (WhyTargetError, FileNotFoundError, BackendError) as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(code=1)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        _handle_claude_error(e)
+
+    _archive_cache(repo_path)
+    typer.echo(result.markdown.rstrip("\n"))
 
 
 @app.command()
