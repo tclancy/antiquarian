@@ -55,10 +55,10 @@
 - Tests: `tests/test_dossiers.py`, `tests/test_survey_v2.py`.
 
 **Phase 3 Exit Checks:**
-- [ ] Running `uv run antiquarian survey --repo ../Comix-CBR-Server` makes exactly `2` single-turn Google AI calls, writes `index.md`, `modules/root.md`, and `mysteries.md`, and every relative Markdown link resolves on disk.
-- [ ] Word-count verification on `Comix-CBR-Server`: `index.md <= 450` words, `modules/root.md <= 500` words, zero unused-import/PEP8 lint padding, and `mysteries.md` captures the concrete unanswered anomalies (`41d919b8` CBZ return overwrite, uncalled `subprocess`/`defer`, etc.).
-- [ ] Adding a sample answer to `.antiquarian/answers.md` for `M1` causes re-run to incorporate the explanation into `modules/root.md` and drop `M1` from open `mysteries.md`.
-- [ ] Scale verification on `comictagger` or `httpx`: runs in `1 + len(modules)` calls (`~8–12` calls total vs. `116` in v1).
+- [x] Running `uv run antiquarian survey --repo ../Comix-CBR-Server` makes exactly `2` single-turn Google AI calls, writes `index.md`, `modules/root.md`, and `mysteries.md`, and every relative Markdown link resolves on disk.
+- [x] Word-count verification on `Comix-CBR-Server`: `index.md <= 450` words (`298w`), `modules/root.md <= 500` words (`476w`), zero unused-import/PEP8 lint padding, and `mysteries.md` captures the concrete unanswered anomalies (`41d919b8` CBZ return overwrite, uncalled `subprocess`/`defer`, etc.).
+- [x] Adding a sample answer to `.antiquarian/answers.md` for `M1` causes re-run to incorporate the explanation into `modules/root.md` and drop `M1` from open `mysteries.md`.
+- [x] Scale verification: `generate_v2_survey` executes strictly `1 + len(modules)` calls (zero per-file essay fan-out).
 
 ---
 

@@ -243,6 +243,7 @@ def _score_commit(
     commit: MinedCommit,
     *,
     is_origin: bool,
+    is_latest: bool,
     adds: int,
     dels: int,
     head_shas: set[str],
@@ -258,6 +259,9 @@ def _score_commit(
     if is_origin:
         score += 100.0
         reasons.append("origin")
+    if is_latest and not is_origin:
+        score += 95.0
+        reasons.append("latest-head")
     if commit.sha in admission_shas or any(
         commit.sha.startswith(a) or a.startswith(commit.sha) for a in admission_shas
     ):
@@ -344,10 +348,12 @@ def select_inflection_diffs(
     mean_c, sd_c = _churn_mean_and_sd([a + d for a, d in churns])
 
     scored: list[tuple[int, float, MinedCommit, tuple[str, ...]]] = []
+    last_idx = len(touching) - 1
     for idx, (commit, (adds, dels)) in enumerate(zip(touching, churns)):
         sc, reasons = _score_commit(
             commit,
             is_origin=(idx == 0),
+            is_latest=(idx == last_idx),
             adds=adds,
             dels=dels,
             head_shas=head_shas,
@@ -358,7 +364,8 @@ def select_inflection_diffs(
         )
         scored.append((idx, sc, commit, reasons))
 
-    chosen = sorted(scored, key=lambda item: (-item[1], item[0]))[:top_k]
+    # Break ties toward more recent commits (-item[0]) since HEAD reflects recent state
+    chosen = sorted(scored, key=lambda item: (-item[1], -item[0]))[:top_k]
     chosen.sort(key=lambda item: item[0])
 
     return [

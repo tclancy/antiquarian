@@ -21,6 +21,7 @@ from antiquarian.backends import (
     OllamaBackend,
     _anthropic_text,
     _openai_text,
+    _parse_agy_json_output,
     _retry_with_backoff,
     available_backends,
     get_backend,
@@ -160,6 +161,55 @@ class TestGetBackend:
 
         monkeypatch.setenv("GEMINI_API_KEY", "key-123")
         assert isinstance(backend.delegate(), GeminiAPIBackend)
+
+    def test_parse_agy_json_output_extracts_response_and_usage(self) -> None:
+        import json
+
+        payload = json.dumps(
+            {
+                "status": "SUCCESS",
+                "response": "# Heading\nBody text\n",
+                "num_turns": 1,
+                "usage": {
+                    "input_tokens": 1200,
+                    "output_tokens": 350,
+                    "thinking_tokens": 200,
+                },
+            }
+        )
+        text, usage = _parse_agy_json_output(payload)
+        assert text == "# Heading\nBody text"
+        assert usage["num_turns"] == 1
+        assert usage["input_tokens"] == 1200
+
+    def test_parse_agy_json_output_raises_on_non_success(self) -> None:
+        import json
+
+        payload = json.dumps({"status": "ERROR", "response": ""})
+        with pytest.raises(BackendError, match="non-success"):
+            _parse_agy_json_output(payload)
+
+    def test_agy_backend_passes_attached_print_flag(self) -> None:
+        import json
+
+        backend = AgyPBackend(model="gemini-4-neon-high", agy_bin="/usr/local/bin/agy")
+        fake_stdout = json.dumps(
+            {
+                "status": "SUCCESS",
+                "response": "## Result",
+                "num_turns": 1,
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            }
+        )
+        with patch("antiquarian.backends.subprocess.run") as mock_run:
+            mock_run.return_value = subprocess.CompletedProcess(
+                args=[], returncode=0, stdout=fake_stdout, stderr=""
+            )
+            out = backend.synthesize("sys rules", "---leading-dash prompt")
+        assert out == "## Result"
+        called_cmd = mock_run.call_args.args[0]
+        assert "--disable-slash-commands" in called_cmd
+        assert any(arg.startswith("--print=") for arg in called_cmd)
 
     def test_returns_anthropic_sdk(self) -> None:
         assert isinstance(get_backend("anthropic-sdk"), AnthropicSDKBackend)

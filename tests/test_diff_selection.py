@@ -103,6 +103,7 @@ class TestSelectInflectionDiffs:
                     f"feat(metrics): record routine telemetry checkpoint step {step} in engine",
                 )
 
+        latest_sha = _git(repo, "rev-parse", "HEAD")
         commits = mine_repo_history(repo)
         assert len(commits) == 100
         admissions = extract_file_admissions(repo, "engine.py")
@@ -124,8 +125,9 @@ class TestSelectInflectionDiffs:
         sha_index = {c.sha: idx for idx, c in enumerate(commits)}
         assert selected_shas == sorted(selected_shas, key=lambda s: sha_index[s])
 
-        # All four high-Why anchors surfaced deterministically
+        # Origin, latest HEAD commit, and all high-Why anchors surfaced deterministically
         assert origin_sha in selected_shas
+        assert latest_sha in selected_shas
         assert high_delete_sha in selected_shas
         assert opaque_sha in selected_shas
         assert todo_sha in selected_shas

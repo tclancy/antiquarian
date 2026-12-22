@@ -22,9 +22,9 @@ from antiquarian.generate import (
     run_generation,
     survey_repo,
 )
+from antiquarian.dossiers import SurveyV2Result, generate_v2_survey
 from antiquarian.pipeline import (
     generate_act_names,
-    generate_codebase_survey,
     generate_file_story,
     render_broadsheet_site,
 )
@@ -205,20 +205,10 @@ def survey(
         typer.echo("Error: no files matched the selection criteria.", err=True)
         raise typer.Exit(code=1)
 
-    typer.echo(f"[survey] {len(files)} file(s) selected:", err=True)
-    for f in files:
-        typer.echo(f"  - {f}", err=True)
-
-    if len(files) >= _LARGE_SELECTION_THRESHOLD and not only:
-        typer.echo(
-            f"[survey] WARNING: {len(files)} files will each take a claude -p call "
-            f"(~30–120s plus possible retries). If you meant 'just these N files', "
-            f"use --only <path> (repeatable) instead of --include.",
-            err=True,
-        )
+    typer.echo(f"[survey] {len(files)} file(s) selected.", err=True)
 
     try:
-        narrative, _ = generate_codebase_survey(
+        result: SurveyV2Result = generate_v2_survey(
             repo_path,
             files,
             use_cache=not no_cache,
@@ -237,7 +227,7 @@ def survey(
         _handle_claude_error(e)
 
     _archive_cache(repo_path)
-    typer.echo(narrative)
+    typer.echo(result.index_markdown.rstrip("\n"))
 
 
 @app.command(name="name-acts")
