@@ -45,9 +45,14 @@ Two distinct surfaces, with two jobs:
 
 When the swimlane spans multiple files, each lane is prefixed with the file it belongs to. Files whose history has likely been truncated by `git log --follow` (single commit, dated > 1 year before the next-earliest commit) get a visible "history truncated at rename" indicator. We don't paper over rename-loss.
 
-### 5. Arc bands with their own pigments
+### 5. Arc bands with their own pigments (v1) & Derived Field-Guide Cards (v2)
 
-Each named arc parsed out of the per-file `## Major arcs` section gets a color from the eight-arc palette. The palette is **printer's chase** — oxide red, ink blue, forest, ochre, mauve, claret, bistre, olive. Less candy than chart-library defaults; closer to a 19th-century chromolithograph.
+In v1 file stories, each named arc parsed out of `## Major arcs` gets a color from the printer's-chase palette — oxide red, ink blue, forest, ochre, mauve, claret, bistre, olive.
+
+In **v2 progressive trees** (`index.md` → `modules/*.md` + `mysteries.md` + on-demand `files/*.md`), visuals are **derived from structured atoms rather than scraped from chronological prose**:
+- The **broadsheet landing (`index.html`)** pairs the shared absolute time spine (Acts + contributor swimlane with Dürer lossy hatching) with two immediate scannable hooks: **Open Mystery Inquiry Cards (`[M1]..[Mn]`)** and **Load-Bearing Module Cards** showing counts of Fences, Regressions, Graveyard reversals, and Mysteries.
+- **Module & file drill-down pages (`modules/*.html`, `files/*.html`)** typeset structured items as distinct printer's-chase cards rather than walls of Markdown prose: ink-blue rule for **Chesterton's Fences (`[F*]`)**, oxide-red stamp for **Broken Seams / Regressions (`[R*]`)**, and bistre rule for **Graveyard Reversals (`[G*]`)**.
+- **Mysteries (`mysteries.html`)** typesets each **`[M*]`** question as an engraved inquiry slip separating **Surviving Evidence** from **Competing Hypotheses**, alongside instructions for recording oral history in `.antiquarian/answers.md`.
 
 ## Typography
 

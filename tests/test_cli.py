@@ -13,13 +13,21 @@ from unittest.mock import MagicMock, patch
 from typer.testing import CliRunner
 
 from antiquarian.cli import app
+from antiquarian.dossiers import SurveyV2Result
 from antiquarian.generate import CostEstimate, GenerationError, GenerationReport
 
 runner = CliRunner()
 
 
-def _fake_survey(*_args, **_kwargs):
-    return ("# survey\n", None)
+def _fake_v2_survey(repo_path, *_args, **_kwargs):
+    out = Path(repo_path) / ".antiquarian"
+    return SurveyV2Result(
+        index_markdown="# Survey Index\n",
+        index_path=out / "index.md",
+        module_paths={"root": out / "modules" / "root.md"},
+        mysteries_path=out / "mysteries.md",
+        llm_calls_made=2,
+    )
 
 
 def _fake_select(*_args, **kwargs):
@@ -28,24 +36,29 @@ def _fake_select(*_args, **kwargs):
     return [f"file_{i}.py" for i in range(25)]
 
 
-class TestSurveyLargeSelectionWarning:
-    """Issue #29 — warn when an --include / default candidate set is large."""
+class TestSurveyV2Cli:
+    """`antiquarian survey` delegates to `generate_v2_survey` and prints index.md."""
 
-    def test_warns_above_threshold(self, tmp_path):
+    def test_runs_v2_survey_on_default_selection(self, tmp_path):
         with (
             patch("antiquarian.cli.select_files", side_effect=_fake_select),
-            patch("antiquarian.cli.generate_codebase_survey", side_effect=_fake_survey),
+            patch("antiquarian.cli.generate_v2_survey", side_effect=_fake_v2_survey),
         ):
             result = runner.invoke(app, ["survey", "--repo", str(tmp_path)])
         assert result.exit_code == 0
-        assert "WARNING" in result.stderr
-        assert "--only" in result.stderr
-        assert "25 file" in result.stderr or "25 files" in result.stderr
+        assert "# Survey Index" in result.stdout
+        assert "25 file(s) selected" in result.stderr
 
-    def test_no_warning_with_only(self, tmp_path):
+    def test_honors_only_filter(self, tmp_path):
+        captured: dict = {}
+
+        def _capture_survey(repo_path, files, **kwargs):
+            captured["files"] = list(files)
+            return _fake_v2_survey(repo_path)
+
         with (
             patch("antiquarian.cli.select_files", side_effect=_fake_select),
-            patch("antiquarian.cli.generate_codebase_survey", side_effect=_fake_survey),
+            patch("antiquarian.cli.generate_v2_survey", side_effect=_capture_survey),
         ):
             result = runner.invoke(
                 app,
@@ -60,19 +73,7 @@ class TestSurveyLargeSelectionWarning:
                 ],
             )
         assert result.exit_code == 0
-        assert "WARNING" not in result.stderr
-
-    def test_no_warning_below_threshold(self, tmp_path):
-        def small_select(*_args, **_kwargs):
-            return ["a.py", "b.py", "c.py"]
-
-        with (
-            patch("antiquarian.cli.select_files", side_effect=small_select),
-            patch("antiquarian.cli.generate_codebase_survey", side_effect=_fake_survey),
-        ):
-            result = runner.invoke(app, ["survey", "--repo", str(tmp_path)])
-        assert result.exit_code == 0
-        assert "WARNING" not in result.stderr
+        assert captured["files"] == ["a.py", "b.py"]
 
 
 class TestHelpTextDistinguishesFilters:

@@ -669,6 +669,13 @@ def render_broadsheet_site(
         f"{len(data['arcs'])} arc(s), {len(data['todos'])} todo(s)"
     )
 
+    if (repo_path / ".antiquarian" / "index.md").is_file():
+        from antiquarian.render_v2 import render_v2_broadsheet_site
+
+        render_v2_broadsheet_site(repo_path, data, output_path)
+        log(f"[render] wrote v2 broadsheet tree → {output_path}")
+        return output_path
+
     output_dir = output_path.parent
     output_dir.mkdir(parents=True, exist_ok=True)
     rendered_stories = _render_story_pages(

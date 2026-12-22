@@ -22,12 +22,13 @@ from antiquarian.generate import (
     run_generation,
     survey_repo,
 )
+from antiquarian.dossiers import SurveyV2Result, generate_v2_survey
 from antiquarian.pipeline import (
     generate_act_names,
-    generate_codebase_survey,
     generate_file_story,
     render_broadsheet_site,
 )
+from antiquarian.why import WhyTargetError, generate_why_dossier
 from antiquarian.prs import parse_github_repo_url
 from antiquarian.selection import select_files
 
@@ -83,10 +84,10 @@ def _handle_claude_error(e: BaseException) -> None:
 # Help text for the shared --backend option. Kept here so story/survey stay
 # in sync. The precedence (flag → env → default) lives in backends.py.
 _BACKEND_HELP = (
-    "AI backend to synthesize with: claude-p (default), anthropic-sdk "
-    "(needs ANTHROPIC_API_KEY), ollama (local model), or exo (local "
-    "OpenAI-compatible cluster). Falls back to the ANTIQUARIAN_BACKEND env "
-    "var, then claude-p."
+    "AI backend to synthesize with: google-ai (default — Gemini REST API if "
+    "GEMINI_API_KEY is set, else agy --print), anthropic-sdk (needs "
+    "ANTHROPIC_API_KEY), ollama (local model), exo (local OpenAI-compatible "
+    "cluster), or claude-p. Falls back to ANTIQUARIAN_BACKEND, then google-ai."
 )
 
 
@@ -143,6 +144,41 @@ def story(
 
     _archive_cache(repo_path)
     typer.echo(narrative)
+
+
+@app.command()
+def why(
+    target: str = typer.Argument(
+        ..., help="File path or <file>:<symbol> (e.g. server.py:_open_issue_file)."
+    ),
+    repo: str = typer.Option(".", help="Path to the git repository."),
+    no_cache: bool = typer.Option(False, "--no-cache", help="Bypass the SQLite cache."),
+    no_prs: bool = typer.Option(
+        False, "--no-prs", help="Skip PR description fetching via gh."
+    ),
+    backend: str = typer.Option("", "--backend", help=_BACKEND_HELP),
+) -> None:
+    """Reconstruct the HEAD-backward Why for a single file or function/class symbol."""
+    repo_path = Path(repo).resolve()
+    resolved_backend = _resolve_backend(backend or None)
+
+    try:
+        result = generate_why_dossier(
+            repo_path,
+            target,
+            use_cache=not no_cache,
+            fetch_prs=not no_prs,
+            log=_stderr,
+            backend=resolved_backend,
+        )
+    except (WhyTargetError, FileNotFoundError, BackendError) as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(code=1)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        _handle_claude_error(e)
+
+    _archive_cache(repo_path)
+    typer.echo(result.markdown.rstrip("\n"))
 
 
 @app.command()
@@ -205,20 +241,10 @@ def survey(
         typer.echo("Error: no files matched the selection criteria.", err=True)
         raise typer.Exit(code=1)
 
-    typer.echo(f"[survey] {len(files)} file(s) selected:", err=True)
-    for f in files:
-        typer.echo(f"  - {f}", err=True)
-
-    if len(files) >= _LARGE_SELECTION_THRESHOLD and not only:
-        typer.echo(
-            f"[survey] WARNING: {len(files)} files will each take a claude -p call "
-            f"(~30–120s plus possible retries). If you meant 'just these N files', "
-            f"use --only <path> (repeatable) instead of --include.",
-            err=True,
-        )
+    typer.echo(f"[survey] {len(files)} file(s) selected.", err=True)
 
     try:
-        narrative, _ = generate_codebase_survey(
+        result: SurveyV2Result = generate_v2_survey(
             repo_path,
             files,
             use_cache=not no_cache,
@@ -237,7 +263,7 @@ def survey(
         _handle_claude_error(e)
 
     _archive_cache(repo_path)
-    typer.echo(narrative)
+    typer.echo(result.index_markdown.rstrip("\n"))
 
 
 @app.command(name="name-acts")

@@ -10,14 +10,18 @@ import pytest
 
 from antiquarian.backends import (
     DEFAULT_BACKEND,
+    AgyPBackend,
     AnthropicSDKBackend,
     BackendError,
     ClaudePBackend,
     ExoBackend,
+    GeminiAPIBackend,
+    GoogleAIBackend,
     NarrativeBackend,
     OllamaBackend,
     _anthropic_text,
     _openai_text,
+    _parse_agy_json_output,
     _retry_with_backoff,
     available_backends,
     get_backend,
@@ -45,11 +49,14 @@ class TestClaudePBackend:
                 sleep=lambda _s: None,
             )
         assert out == "the narrative"
-        # Verify the subprocess invocation looked right
+        # Verify the subprocess invocation looked right and disables tools
         args, kwargs = mock_run.call_args
         cmd = args[0]
         assert cmd[0] == "claude"
         assert cmd[1] == "-p"
+        assert "--tools" in cmd
+        tools_idx = cmd.index("--tools")
+        assert cmd[tools_idx + 1] == ""
         assert "--system-prompt" in cmd
         assert "SYSTEM" in cmd
         assert kwargs["input"] == "USER"
@@ -69,8 +76,9 @@ class TestNarrativeBackendProtocol:
     def test_claude_p_backend_satisfies_protocol(self) -> None:
         assert isinstance(ClaudePBackend(), NarrativeBackend)
 
-    def test_default_backend_is_claude_p(self) -> None:
-        assert isinstance(DEFAULT_BACKEND, ClaudePBackend)
+    def test_default_backend_is_google_ai(self) -> None:
+        assert isinstance(DEFAULT_BACKEND, GoogleAIBackend)
+        assert isinstance(DEFAULT_BACKEND, NarrativeBackend)
 
     def test_custom_backend_can_replace_default(self) -> None:
         """A user-supplied backend with the right shape is honored."""
@@ -120,7 +128,7 @@ class TestResolveBackendName:
 
     def test_default_when_neither_set(self, monkeypatch) -> None:
         monkeypatch.delenv("ANTIQUARIAN_BACKEND", raising=False)
-        assert resolve_backend_name(None) == "claude-p"
+        assert resolve_backend_name(None) == "google-ai"
 
     def test_whitespace_explicit_treated_as_unset(self, monkeypatch) -> None:
         monkeypatch.setenv("ANTIQUARIAN_BACKEND", "ollama")
@@ -128,7 +136,7 @@ class TestResolveBackendName:
 
     def test_whitespace_env_treated_as_unset(self, monkeypatch) -> None:
         monkeypatch.setenv("ANTIQUARIAN_BACKEND", "   ")
-        assert resolve_backend_name(None) == "claude-p"
+        assert resolve_backend_name(None) == "google-ai"
 
     def test_explicit_is_stripped(self, monkeypatch) -> None:
         monkeypatch.delenv("ANTIQUARIAN_BACKEND", raising=False)
@@ -136,9 +144,72 @@ class TestResolveBackendName:
 
 
 class TestGetBackend:
-    def test_returns_claude_p_by_default(self, monkeypatch) -> None:
+    def test_returns_google_ai_by_default(self, monkeypatch) -> None:
         monkeypatch.delenv("ANTIQUARIAN_BACKEND", raising=False)
-        assert isinstance(get_backend(None), ClaudePBackend)
+        backend = get_backend(None)
+        assert isinstance(backend, GoogleAIBackend)
+
+    def test_google_ai_delegates_to_agy_or_gemini_api_dynamically(
+        self, monkeypatch
+    ) -> None:
+        backend = GoogleAIBackend()
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+        assert isinstance(backend.delegate(), AgyPBackend)
+        # Default CLI path has no preflight binary requirement (CI-safe)
+        assert not hasattr(AgyPBackend, "preflight")
+
+        monkeypatch.setenv("GEMINI_API_KEY", "key-123")
+        assert isinstance(backend.delegate(), GeminiAPIBackend)
+
+    def test_parse_agy_json_output_extracts_response_and_usage(self) -> None:
+        import json
+
+        payload = json.dumps(
+            {
+                "status": "SUCCESS",
+                "response": "# Heading\nBody text\n",
+                "num_turns": 1,
+                "usage": {
+                    "input_tokens": 1200,
+                    "output_tokens": 350,
+                    "thinking_tokens": 200,
+                },
+            }
+        )
+        text, usage = _parse_agy_json_output(payload)
+        assert text == "# Heading\nBody text"
+        assert usage["num_turns"] == 1
+        assert usage["input_tokens"] == 1200
+
+    def test_parse_agy_json_output_raises_on_non_success(self) -> None:
+        import json
+
+        payload = json.dumps({"status": "ERROR", "response": ""})
+        with pytest.raises(BackendError, match="non-success"):
+            _parse_agy_json_output(payload)
+
+    def test_agy_backend_passes_attached_print_flag(self) -> None:
+        import json
+
+        backend = AgyPBackend(model="gemini-4-neon-high", agy_bin="/usr/local/bin/agy")
+        fake_stdout = json.dumps(
+            {
+                "status": "SUCCESS",
+                "response": "## Result",
+                "num_turns": 1,
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            }
+        )
+        with patch("antiquarian.backends.subprocess.run") as mock_run:
+            mock_run.return_value = subprocess.CompletedProcess(
+                args=[], returncode=0, stdout=fake_stdout, stderr=""
+            )
+            out = backend.synthesize("sys rules", "---leading-dash prompt")
+        assert out == "## Result"
+        called_cmd = mock_run.call_args.args[0]
+        assert "--disable-slash-commands" in called_cmd
+        assert any(arg.startswith("--print=") for arg in called_cmd)
 
     def test_returns_anthropic_sdk(self) -> None:
         assert isinstance(get_backend("anthropic-sdk"), AnthropicSDKBackend)
@@ -156,11 +227,14 @@ class TestGetBackend:
         # Error names the available options so the user can recover.
         assert "claude-p" in str(exc.value)
 
-    def test_available_backends_lists_all_four(self) -> None:
+    def test_available_backends_lists_all_registered(self) -> None:
         assert available_backends() == [
+            "agy-p",
             "anthropic-sdk",
             "claude-p",
             "exo",
+            "gemini-api",
+            "google-ai",
             "ollama",
         ]
 

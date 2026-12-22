@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from antiquarian.admissions import extract_file_admissions
 from antiquarian.cache import cache_path_for_repo
 from antiquarian.identity import coalesce_by_email, parse_mailmap
 from antiquarian.metrics import build_file_metrics, reference_timestamp
@@ -108,6 +109,68 @@ def _slugify(name: str) -> str:
     return s[:40]
 
 
+def _has_v2_commits_table(conn: sqlite3.Connection) -> bool:
+    tbl = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='commits'"
+    ).fetchone()
+    if tbl is None:
+        return False
+    return conn.execute("SELECT 1 FROM commits LIMIT 1").fetchone() is not None
+
+
+def _load_v2_commits(
+    conn: sqlite3.Connection, file_filter: list[str] | None = None
+) -> list[_Commit]:
+    touches_by_sha: dict[str, list[tuple[str, int, int]]] = defaultdict(list)
+    for tr in conn.execute(
+        "SELECT sha, file_path, additions, deletions FROM file_touches ORDER BY rowid"
+    ).fetchall():
+        touches_by_sha[tr["sha"]].append(
+            (tr["file_path"], tr["additions"], tr["deletions"])
+        )
+
+    prs_by_sha: dict[str, tuple[int | None, str | None]] = {}
+    has_prs = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prs_issues'"
+    ).fetchone()
+    if has_prs:
+        for pr in conn.execute(
+            "SELECT sha, pr_number, pr_body FROM prs_issues"
+        ).fetchall():
+            prs_by_sha[pr["sha"]] = (pr["pr_number"], pr["pr_body"])
+
+    allowed = set(file_filter) if file_filter else None
+    commits: list[_Commit] = []
+    for row in conn.execute("SELECT * FROM commits ORDER BY timestamp ASC").fetchall():
+        sha = row["sha"]
+        touches = touches_by_sha.get(sha, [])
+        files_changed = [fp for fp, _, _ in touches]
+        if allowed is not None and not (allowed & set(files_changed)):
+            continue
+        msg = row["message"] or ""
+        subject = (msg.splitlines()[0] if msg else "")[:120]
+        pr_num, pr_body = prs_by_sha.get(sha, (None, None))
+        commits.append(
+            _Commit(
+                sha=sha,
+                short_sha=sha[:8],
+                author=row["author"],
+                author_email=row["author_email"],
+                timestamp=row["timestamp"],
+                date=row["timestamp"][:10],
+                message_subject=subject,
+                additions=sum(a for _, a, _ in touches),
+                deletions=sum(d for _, _, d in touches),
+                files_changed_count=len(files_changed),
+                message=msg,
+                files_changed=files_changed,
+                pr_number=pr_num,
+                pr_body=pr_body,
+            )
+        )
+    return commits
+
+
 def _load_commits(
     cache_db: Path, file_filter: list[str] | None = None
 ) -> list[_Commit]:
@@ -116,6 +179,8 @@ def _load_commits(
     conn = sqlite3.connect(str(cache_db))
     conn.row_factory = sqlite3.Row
     try:
+        if _has_v2_commits_table(conn):
+            return _load_v2_commits(conn, file_filter)
         if file_filter:
             placeholders = ",".join("?" for _ in file_filter)
             rows = conn.execute(
@@ -256,21 +321,38 @@ def _apply_email_coalesce(commits: list[_Commit]) -> None:
 
 def _load_todos(repo_path: Path, files: list[str]) -> list[_Todo]:
     todos: list[_Todo] = []
+    use_v2_admissions = (repo_path / ".antiquarian" / "index.md").is_file()
     for f in files:
-        for t in extract_todos(repo_path, f):
-            todos.append(
-                _Todo(
-                    file_path=f,
-                    kind=t.kind,
-                    line_number=t.line_number,
-                    text=t.text,
-                    introduced_sha=t.introduced_commit,
-                    introduced_short=t.introduced_commit[:8],
-                    introduced_at=t.introduced_at.isoformat(),
-                    introduced_by=t.introduced_by,
-                    age_days=t.age_days,
+        if use_v2_admissions:
+            for adm in extract_file_admissions(repo_path, f):
+                todos.append(
+                    _Todo(
+                        file_path=f,
+                        kind=adm.kind,
+                        line_number=adm.line_number,
+                        text=adm.text,
+                        introduced_sha=adm.introduced_sha,
+                        introduced_short=adm.introduced_sha[:8],
+                        introduced_at=adm.introduced_at.isoformat(),
+                        introduced_by=adm.introduced_by,
+                        age_days=adm.age_days,
+                    )
                 )
-            )
+        else:
+            for t in extract_todos(repo_path, f):
+                todos.append(
+                    _Todo(
+                        file_path=f,
+                        kind=t.kind,
+                        line_number=t.line_number,
+                        text=t.text,
+                        introduced_sha=t.introduced_commit,
+                        introduced_short=t.introduced_commit[:8],
+                        introduced_at=t.introduced_at.isoformat(),
+                        introduced_by=t.introduced_by,
+                        age_days=t.age_days,
+                    )
+                )
     todos.sort(key=lambda t: t.introduced_at)
     return todos
 
@@ -438,10 +520,18 @@ def _build_per_file_lifespans(
     conn = sqlite3.connect(str(cache_db))
     conn.row_factory = sqlite3.Row
     try:
-        rows = conn.execute(
-            "SELECT file_path, MIN(timestamp) as first_ts, MAX(timestamp) as last_ts, "
-            "COUNT(*) as n FROM commit_features GROUP BY file_path"
-        ).fetchall()
+        if _has_v2_commits_table(conn):
+            rows = conn.execute(
+                "SELECT ft.file_path, MIN(c.timestamp) as first_ts, "
+                "MAX(c.timestamp) as last_ts, COUNT(*) as n "
+                "FROM file_touches ft JOIN commits c ON ft.sha = c.sha "
+                "GROUP BY ft.file_path"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT file_path, MIN(timestamp) as first_ts, MAX(timestamp) as last_ts, "
+                "COUNT(*) as n FROM commit_features GROUP BY file_path"
+            ).fetchall()
     finally:
         conn.close()
     out = []
@@ -622,7 +712,14 @@ def _discover_files_in_cache(cache_db: Path) -> list[str]:
         return []
     conn = sqlite3.connect(str(cache_db))
     try:
-        rows = conn.execute("SELECT DISTINCT file_path FROM commit_features").fetchall()
+        if _has_v2_commits_table(conn):
+            rows = conn.execute(
+                "SELECT DISTINCT file_path FROM file_touches"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT DISTINCT file_path FROM commit_features"
+            ).fetchall()
     finally:
         conn.close()
     return sorted(r[0] for r in rows)

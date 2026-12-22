@@ -6,13 +6,14 @@ import re
 import subprocess
 from collections import defaultdict
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
 from pydriller import Repository
 from ulid import ULID
 
-from antiquarian.models import CommitFeatures
+from antiquarian.models import CommitFeatures, FileTouch, MinedCommit
 
 _REVERT_PATTERNS = [
     re.compile(r'^Revert "', re.MULTILINE),
@@ -130,3 +131,138 @@ def compute_binge_windows(
         result.append(replace(c, commit_binge_window_minutes=min_delta))
 
     return result
+
+
+# --- Single-pass v2 repository history miner -------------------------------
+
+_REC_SEP = "\x1e"
+_FIELD_SEP = "\x1f"
+_BODY_END = "\x1d"
+_BRACE_RENAME_RE = re.compile(r"^(.*?)\{(.*?) => (.*?)\}(.*)$")
+
+
+def _parse_numstat_path(raw_path: str) -> tuple[str, str | None]:
+    """Decode ``git log -M --numstat`` path column into ``(new_path, old_path)``."""
+    brace = _BRACE_RENAME_RE.match(raw_path)
+    if brace:
+        pre, old_mid, new_mid, suf = brace.groups()
+        new_path = re.sub(r"//+", "/", f"{pre}{new_mid}{suf}").strip("/")
+        old_path = re.sub(r"//+", "/", f"{pre}{old_mid}{suf}").strip("/")
+        return new_path, (old_path if old_path != new_path else None)
+    if " => " in raw_path:
+        old_path, new_path = raw_path.split(" => ", 1)
+        return new_path.strip(), old_path.strip()
+    return raw_path, None
+
+
+def _parse_numstat_block(block: str) -> tuple[FileTouch, ...]:
+    touches: list[FileTouch] = []
+    for line in block.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        add_s, del_s, raw_path = parts
+        add = int(add_s) if add_s.isdigit() else 0
+        dele = int(del_s) if del_s.isdigit() else 0
+        new_path, old_path = _parse_numstat_path(raw_path)
+        touches.append(
+            FileTouch(
+                file_path=new_path,
+                additions=add,
+                deletions=dele,
+                old_path=old_path,
+            )
+        )
+    return tuple(touches)
+
+
+def compute_mined_binge_windows(commits: list[MinedCommit]) -> list[MinedCommit]:
+    """Attach nearest same-author neighbor distance in minutes to each ``MinedCommit``."""
+    by_author: dict[str, list[MinedCommit]] = defaultdict(list)
+    for c in commits:
+        by_author[c.author].append(c)
+    for group in by_author.values():
+        group.sort(key=lambda c: c.timestamp)
+
+    nearest: dict[str, int] = {}
+    for group in by_author.values():
+        if len(group) < 2:
+            continue
+        for idx, cur in enumerate(group):
+            candidates: list[int] = []
+            if idx > 0:
+                candidates.append(
+                    abs(int((cur.timestamp - group[idx - 1].timestamp).total_seconds()))
+                    // 60
+                )
+            if idx + 1 < len(group):
+                candidates.append(
+                    abs(int((group[idx + 1].timestamp - cur.timestamp).total_seconds()))
+                    // 60
+                )
+            nearest[cur.sha] = min(candidates)
+
+    return [
+        replace(c, binge_minutes=nearest[c.sha]) if c.sha in nearest else c
+        for c in commits
+    ]
+
+
+def mine_repo_history(
+    repo_path: str | Path,
+    *,
+    skip_shas: set[str] | None = None,
+) -> list[MinedCommit]:
+    """Mine repository commits and exact per-file churn in a single ``git log`` pass."""
+    fmt = f"{_REC_SEP}%H{_FIELD_SEP}%an{_FIELD_SEP}%ae{_FIELD_SEP}%cI{_FIELD_SEP}%B{_BODY_END}"
+    proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_path),
+            "log",
+            "--reverse",
+            "-M",
+            "--numstat",
+            f"--format={fmt}",
+        ],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=True,
+    )
+    skip = skip_shas or set()
+    mined: list[MinedCommit] = []
+
+    for raw_rec in proc.stdout.split(_REC_SEP):
+        if _BODY_END not in raw_rec:
+            continue
+        header, numstat_block = raw_rec.split(_BODY_END, 1)
+        fields = header.split(_FIELD_SEP, 4)
+        if len(fields) != 5:
+            continue
+        sha, author, email, iso_ts, message = fields
+        sha = sha.strip()
+        if not sha or sha in skip:
+            continue
+        ts = datetime.fromisoformat(iso_ts.strip())
+        touches = _parse_numstat_block(numstat_block)
+        total_add = sum(t.additions for t in touches)
+        total_del = sum(t.deletions for t in touches)
+        msg_clean = message.strip()
+        mined.append(
+            MinedCommit(
+                id=str(ULID()),
+                sha=sha,
+                author=author.strip(),
+                author_email=email.strip(),
+                timestamp=ts,
+                hour_of_day=ts.hour,
+                day_of_week=ts.weekday(),
+                message=msg_clean,
+                file_touches=touches,
+                is_revert=_detect_revert(msg_clean, total_add, total_del),
+            )
+        )
+
+    return compute_mined_binge_windows(mined)
