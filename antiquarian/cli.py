@@ -83,10 +83,10 @@ def _handle_claude_error(e: BaseException) -> None:
 # Help text for the shared --backend option. Kept here so story/survey stay
 # in sync. The precedence (flag → env → default) lives in backends.py.
 _BACKEND_HELP = (
-    "AI backend to synthesize with: claude-p (default), anthropic-sdk "
-    "(needs ANTHROPIC_API_KEY), ollama (local model), or exo (local "
-    "OpenAI-compatible cluster). Falls back to the ANTIQUARIAN_BACKEND env "
-    "var, then claude-p."
+    "AI backend to synthesize with: google-ai (default — Gemini REST API if "
+    "GEMINI_API_KEY is set, else agy --print), anthropic-sdk (needs "
+    "ANTHROPIC_API_KEY), ollama (local model), exo (local OpenAI-compatible "
+    "cluster), or claude-p. Falls back to ANTIQUARIAN_BACKEND, then google-ai."
 )
 
 

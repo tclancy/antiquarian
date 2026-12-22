@@ -10,10 +10,13 @@ import pytest
 
 from antiquarian.backends import (
     DEFAULT_BACKEND,
+    AgyPBackend,
     AnthropicSDKBackend,
     BackendError,
     ClaudePBackend,
     ExoBackend,
+    GeminiAPIBackend,
+    GoogleAIBackend,
     NarrativeBackend,
     OllamaBackend,
     _anthropic_text,
@@ -45,11 +48,14 @@ class TestClaudePBackend:
                 sleep=lambda _s: None,
             )
         assert out == "the narrative"
-        # Verify the subprocess invocation looked right
+        # Verify the subprocess invocation looked right and disables tools
         args, kwargs = mock_run.call_args
         cmd = args[0]
         assert cmd[0] == "claude"
         assert cmd[1] == "-p"
+        assert "--tools" in cmd
+        tools_idx = cmd.index("--tools")
+        assert cmd[tools_idx + 1] == ""
         assert "--system-prompt" in cmd
         assert "SYSTEM" in cmd
         assert kwargs["input"] == "USER"
@@ -69,8 +75,9 @@ class TestNarrativeBackendProtocol:
     def test_claude_p_backend_satisfies_protocol(self) -> None:
         assert isinstance(ClaudePBackend(), NarrativeBackend)
 
-    def test_default_backend_is_claude_p(self) -> None:
-        assert isinstance(DEFAULT_BACKEND, ClaudePBackend)
+    def test_default_backend_is_google_ai(self) -> None:
+        assert isinstance(DEFAULT_BACKEND, GoogleAIBackend)
+        assert isinstance(DEFAULT_BACKEND, NarrativeBackend)
 
     def test_custom_backend_can_replace_default(self) -> None:
         """A user-supplied backend with the right shape is honored."""
@@ -120,7 +127,7 @@ class TestResolveBackendName:
 
     def test_default_when_neither_set(self, monkeypatch) -> None:
         monkeypatch.delenv("ANTIQUARIAN_BACKEND", raising=False)
-        assert resolve_backend_name(None) == "claude-p"
+        assert resolve_backend_name(None) == "google-ai"
 
     def test_whitespace_explicit_treated_as_unset(self, monkeypatch) -> None:
         monkeypatch.setenv("ANTIQUARIAN_BACKEND", "ollama")
@@ -128,7 +135,7 @@ class TestResolveBackendName:
 
     def test_whitespace_env_treated_as_unset(self, monkeypatch) -> None:
         monkeypatch.setenv("ANTIQUARIAN_BACKEND", "   ")
-        assert resolve_backend_name(None) == "claude-p"
+        assert resolve_backend_name(None) == "google-ai"
 
     def test_explicit_is_stripped(self, monkeypatch) -> None:
         monkeypatch.delenv("ANTIQUARIAN_BACKEND", raising=False)
@@ -136,9 +143,23 @@ class TestResolveBackendName:
 
 
 class TestGetBackend:
-    def test_returns_claude_p_by_default(self, monkeypatch) -> None:
+    def test_returns_google_ai_by_default(self, monkeypatch) -> None:
         monkeypatch.delenv("ANTIQUARIAN_BACKEND", raising=False)
-        assert isinstance(get_backend(None), ClaudePBackend)
+        backend = get_backend(None)
+        assert isinstance(backend, GoogleAIBackend)
+
+    def test_google_ai_delegates_to_agy_or_gemini_api_dynamically(
+        self, monkeypatch
+    ) -> None:
+        backend = GoogleAIBackend()
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+        assert isinstance(backend.delegate(), AgyPBackend)
+        # Default CLI path has no preflight binary requirement (CI-safe)
+        assert not hasattr(AgyPBackend, "preflight")
+
+        monkeypatch.setenv("GEMINI_API_KEY", "key-123")
+        assert isinstance(backend.delegate(), GeminiAPIBackend)
 
     def test_returns_anthropic_sdk(self) -> None:
         assert isinstance(get_backend("anthropic-sdk"), AnthropicSDKBackend)
@@ -156,11 +177,14 @@ class TestGetBackend:
         # Error names the available options so the user can recover.
         assert "claude-p" in str(exc.value)
 
-    def test_available_backends_lists_all_four(self) -> None:
+    def test_available_backends_lists_all_registered(self) -> None:
         assert available_backends() == [
+            "agy-p",
             "anthropic-sdk",
             "claude-p",
             "exo",
+            "gemini-api",
+            "google-ai",
             "ollama",
         ]
 
