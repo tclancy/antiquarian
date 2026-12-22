@@ -38,9 +38,9 @@
 - Tests: `tests/test_triage.py`, `tests/test_diff_selection.py`, `tests/test_prs_graphql.py`.
 
 **Phase 2 Exit Checks:**
-- [ ] `classify_repo_files` classifies `py.typed`, `CNAME`, `LICENSE`, `.gitignore`, `.pbxproj`, empty `__init__.py`, and `requirements.txt` as `boilerplate` (`0` LLM calls), and detects vendored files by `__author__` mismatch or single bulk-drop heuristic.
-- [ ] On a synthetic 100-commit module history containing an opaque `"no idea"` commit that still owns live `HEAD` lines via `git blame`, `select_inflection_diffs(..., top_k=10)` deterministically includes that commit's unified diff while keeping all 100 commits in the 1-line summary ledger.
-- [ ] `fetch_prs_and_issues_batch` parses batched GraphQL responses into `prs_issues` cache rows including linked Issue titles/bodies.
+- [x] `classify_repo_files` classifies `py.typed`, `CNAME`, `LICENSE`, `.gitignore`, `.pbxproj`, empty `__init__.py`, and `requirements.txt` as `boilerplate` (`0` LLM calls), and detects vendored files by `__author__` mismatch or single bulk-drop heuristic.
+- [x] On a synthetic 100-commit module history containing an opaque `"no idea"` commit that still owns live `HEAD` lines via `git blame`, `select_inflection_diffs(..., top_k=10)` deterministically includes that commit's unified diff while keeping all 100 commits in the 1-line summary ledger.
+- [x] `fetch_prs_and_issues_batch` parses batched GraphQL responses into `prs_issues` cache rows including linked Issue titles/bodies.
 
 ---
 
