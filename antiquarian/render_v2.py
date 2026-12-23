@@ -35,6 +35,8 @@ _EVIDENCE_RE = re.compile(
 _HYPOTH_RE = re.compile(r"\*\*Hypotheses:\*\*\s*(.+)", re.DOTALL)
 _MD_FILE_HREF_RE = re.compile(r'href="([^"]*?)\.md(#[^"]*)?"')
 _DEEP_DIVE_H1_RE = re.compile(r"^#\s+Deep Dive:\s+`([^`]+)`", re.MULTILINE)
+_MODULE_H1_RE = re.compile(r"^#\s+Module\s+`([^`]+)`", re.MULTILINE)
+_PARENT_MOD_LINK_RE = re.compile(r"\[Parent Module\]\(\.\./modules/([^.)]+)\.md\)")
 _PLAIN_PROSE_START_RE = re.compile(r"^\s*<p>[A-Za-z]")
 
 
@@ -325,8 +327,9 @@ def _render_module_page_html(
 ) -> str:
     nav_parts = ['<a href="../index.html">&larr;&nbsp;Broadsheet</a>']
     if is_file_dive and parent_slug:
+        parent_name = dict(all_modules).get(parent_slug, parent_slug)
         nav_parts.append(
-            f'<a href="../modules/{_esc(parent_slug)}.html">Module <code>{_esc(parent_slug)}</code></a>'
+            f'<a href="../modules/{_esc(parent_slug)}.html">Module <code>{_esc(parent_name)}</code></a>'
         )
     else:
         for other_slug, other_name in all_modules:
@@ -532,7 +535,8 @@ def _render_v2_index_html(
         role_html = _md_to_html(pmod["role"], link_backend)
         mod_cards.append(
             f'<article class="module-card">'
-            f'<h3><a href="modules/{_esc(slug)}.html">Module <code>{_esc(pmod["module"])}</code> &rarr;</a></h3>'
+            f'<h3><a href="modules/{_esc(slug)}.html">Module '
+            f'<span style="white-space:nowrap"><code>{_esc(pmod["module"])}</code>&nbsp;&rarr;</span></a></h3>'
             f'<div class="pill-row">{"".join(pills)}</div>'
             f"<div>{role_html}</div>"
             f"</article>"
@@ -597,10 +601,10 @@ def render_v2_broadsheet_site(repo_path: Path, data: dict, output_path: Path) ->
     parsed_modules: list[tuple[str, dict]] = []
     for mf in mod_files:
         slug = mf.stem
-        mod_name = slug.replace("__", "/")
-        parsed_modules.append(
-            (slug, parse_v2_module_doc(mod_name, mf.read_text(encoding="utf-8")))
-        )
+        raw_mod_md = mf.read_text(encoding="utf-8")
+        m_h1 = _MODULE_H1_RE.search(raw_mod_md)
+        mod_name = m_h1.group(1).strip() if m_h1 else slug.replace("__", "/")
+        parsed_modules.append((slug, parse_v2_module_doc(mod_name, raw_mod_md)))
 
     all_mod_nav = [(slug, pmod["module"]) for slug, pmod in parsed_modules]
     modules_out = output_dir / "modules"
@@ -634,6 +638,8 @@ def render_v2_broadsheet_site(repo_path: Path, data: dict, output_path: Path) ->
             raw_file_md = ff.read_text(encoding="utf-8")
             h1_m = _DEEP_DIVE_H1_RE.search(raw_file_md)
             label = h1_m.group(1).strip() if h1_m else ff.stem.replace("__", "/")
+            p_m = _PARENT_MOD_LINK_RE.search(raw_file_md)
+            resolved_parent = p_m.group(1).strip() if p_m else default_parent
             pfile = parse_v2_module_doc(label, raw_file_md)
             page_html = _render_module_page_html(
                 data["project"],
@@ -643,7 +649,7 @@ def render_v2_broadsheet_site(repo_path: Path, data: dict, output_path: Path) ->
                 len(mysteries),
                 link_backend,
                 is_file_dive=True,
-                parent_slug=default_parent,
+                parent_slug=resolved_parent,
             )
             (files_out / html_name).write_text(page_html, encoding="utf-8")
             on_demand_list.append((html_name, label))

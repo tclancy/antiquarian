@@ -11,6 +11,7 @@ Produces a concise, linked Markdown tree under ``<repo>/.antiquarian/``:
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
 import re
+import warnings
 
 from antiquarian.admissions import extract_file_admissions
 from antiquarian.backends import DEFAULT_BACKEND, NarrativeBackend
@@ -179,15 +181,18 @@ def _format_module_document(
     module_name: str,
     guide_body: str,
     numbered_mysteries: list[tuple[int, MysteryEntry]],
+    module_files: Sequence[str] = (),
 ) -> str:
     """Wrap a module's synthesized body with navigation links to index & mysteries."""
     lines = [
         "[← Repo Summary](../index.md) · [Unsolved Mysteries](../mysteries.md)",
         "",
         f"# Module `{module_name}` — Why Field Guide",
-        "",
-        guide_body.strip(),
     ]
+    if module_files:
+        files_str = ", ".join(f"`{fp}`" for fp in module_files)
+        lines.extend(["", f"*Files:* {files_str}"])
+    lines.extend(["", guide_body.strip()])
     if numbered_mysteries:
         lines.extend(["", "## Open Mysteries in This Module", ""])
         for num, item in numbered_mysteries:
@@ -238,8 +243,34 @@ You are Antiquarian, a software historian writing the **1-Screen Repo Summary ("
 1 concise bullet per structural Act with date range, commit count, and decisive milestones (short SHAs).
 
 ## Dramatis Personae
-1–2 sentences per human contributor and any vendored upstream author.
+1–2 sentences for each primary architect/maintainer (up to 6 named contributors, summarizing any open-source long tail in 1 sentence) and any vendored upstream author.
 """
+
+
+def _python_ast_outline(source: str) -> str:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(source)
+    except SyntaxError:
+        return ""
+    items: list[str] = []
+    for node in tree.body:
+        end_ln = getattr(node, "end_lineno", node.lineno)
+        if isinstance(node, ast.ClassDef):
+            methods = [
+                f"{m.name}(L{m.lineno})"
+                for m in node.body
+                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
+            ]
+            m_str = f": {', '.join(methods[:14])}" if methods else ""
+            if len(methods) > 14:
+                m_str += f", +{len(methods) - 14} more"
+            items.append(f"- class {node.name} (L{node.lineno}-L{end_ln}){m_str}")
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
+            items.append(f"- {prefix} {node.name} (L{node.lineno}-L{end_ln})")
+    return "\n".join(items[:40])
 
 
 def _number_lines(source: str, max_lines: int = 700) -> str:
@@ -248,6 +279,20 @@ def _number_lines(source: str, max_lines: int = 700) -> str:
     if len(raw_lines) > max_lines:
         numbered.append(f"... ({len(raw_lines) - max_lines} more lines elided)")
     return "\n".join(numbered)
+
+
+def _render_budgeted_head_source(file_path: str, source: str, max_lines: int) -> str:
+    raw_lines = source.splitlines()
+    body = _number_lines(source, max_lines=max_lines)
+    if len(raw_lines) <= max_lines or not file_path.endswith(".py"):
+        return f"### `{file_path}`\n```\n{body}\n```"
+    outline = _python_ast_outline(source)
+    if not outline:
+        return f"### `{file_path}`\n```\n{body}\n```"
+    return (
+        f"### `{file_path}` ({len(raw_lines)} lines — full AST symbol map + first {max_lines} lines)\n"
+        f"Symbol map:\n{outline}\n```\n{body}\n```"
+    )
 
 
 def _summarize_vendored(repo_path: Path, file_path: str) -> str:
@@ -279,6 +324,7 @@ def _build_module_user_prompt(
     ]
     co_changes = build_co_changes([c.to_commit_features() for c in commits])
 
+    per_file_cap = max(180, min(600, 1800 // max(1, len(module_files))))
     parts = [
         f"# Module `{module_name}` in `{repo_path.name}`",
         f"Active files: {list(module_files)} ({len(touching)} touching commits)",
@@ -287,7 +333,9 @@ def _build_module_user_prompt(
     ]
     for fp in module_files:
         parts.append(
-            f"### `{fp}`\n```\n{_number_lines(_read_head_text(repo_path, fp))}\n```"
+            _render_budgeted_head_source(
+                fp, _read_head_text(repo_path, fp), per_file_cap
+            )
         )
 
     if classification.vendored_code:
@@ -318,13 +366,52 @@ def _build_module_user_prompt(
     else:
         parts.append("- None")
 
-    parts.append("\n## 5. Co-Change Couplings")
-    for cc in co_changes[:12]:
-        if cc.file_a in watched or cc.file_b in watched:
-            parts.append(f"- `{cc.file_a}` ↔ `{cc.file_b}` ({cc.count} commits)")
+    parts.append("\n## 5. Co-Change & Test Couplings")
+    coupled = [cc for cc in co_changes if cc.file_a in watched or cc.file_b in watched][
+        :14
+    ]
+    for cc in coupled:
+        parts.append(f"- `{cc.file_a}` ↔ `{cc.file_b}` ({cc.count} commits)")
+    if classification.test_files:
+        test_set = set(classification.test_files)
+        test_couplings = [
+            cc
+            for cc in co_changes
+            if (cc.file_a in watched and cc.file_b in test_set)
+            or (cc.file_b in watched and cc.file_a in test_set)
+        ][:8]
+        for cc in test_couplings:
+            if cc not in coupled:
+                parts.append(
+                    f"- `{cc.file_a}` ↔ `{cc.file_b}` ({cc.count} commits, test)"
+                )
 
-    parts.append("\n## 6. Complete Module Commit Ledger (1 line per commit)")
-    for idx, c in enumerate(touching, 1):
+    parts.append("\n## 6. Module Commit Ledger")
+    selected_shas = {sel.sha for sel in selected_diffs}
+    if len(touching) <= 120:
+        ledger_commits = list(enumerate(touching, 1))
+    else:
+        ranked_idx = sorted(
+            range(len(touching)),
+            key=lambda i: (
+                touching[i].sha in selected_shas,
+                i in (0, len(touching) - 1),
+                bool(pr_records.get(touching[i].sha)),
+                sum(
+                    ft.additions + ft.deletions
+                    for ft in touching[i].file_touches
+                    if ft.file_path in watched or ft.old_path in watched
+                ),
+            ),
+            reverse=True,
+        )[:110]
+        keep_idx = set(ranked_idx)
+        ledger_commits = [(i + 1, touching[i]) for i in sorted(keep_idx)]
+        parts.append(
+            f"*(Showing {len(ledger_commits)} highest-signal commits out of {len(touching)} touching this module)*"
+        )
+
+    for idx, c in ledger_commits:
         stats = ", ".join(
             f"{ft.file_path}(+{ft.additions}/-{ft.deletions})"
             for ft in c.file_touches
@@ -355,8 +442,16 @@ def _build_module_user_prompt(
                 parts.append(
                     f"Closes Issue #{iss.number} ({iss.title}): {iss.body[:600]}"
                 )
+        remaining_budget = 6000
         for path, patch in sel.file_patches.items():
-            parts.append(f"#### `{path}`\n```diff\n{patch[:3500]}\n```")
+            if remaining_budget <= 0:
+                parts.append(
+                    f"#### `{path}` *(diff elided — per-commit budget reached)*"
+                )
+                continue
+            slice_len = min(2500, remaining_budget)
+            parts.append(f"#### `{path}`\n```diff\n{patch[:slice_len]}\n```")
+            remaining_budget -= min(len(patch), slice_len)
 
     return "\n".join(parts)
 
@@ -465,9 +560,19 @@ def _build_index_user_prompt(
                 f"  - `{mc.sha[:8]}` ({mc.timestamp.date().isoformat()}): {subj}"
             )
     lines.append("\n## Contributors")
-    for name, b in baselines.items():
+    ranked_authors = sorted(
+        baselines.items(), key=lambda kv: (-kv[1].sample_size, kv[0])
+    )
+    for name, b in ranked_authors[:8]:
         lines.append(
             f"- {name}: {b.sample_size} commits over {b.tenure_days}d ({b.commit_share:.0%})"
+        )
+    if len(ranked_authors) > 8:
+        tail = ranked_authors[8:]
+        tail_commits = sum(b.sample_size for _, b in tail)
+        tail_share = sum(b.commit_share for _, b in tail)
+        lines.append(
+            f"- + {len(tail)} long-tail contributor(s): {tail_commits} commits ({tail_share:.0%})"
         )
     for vp in classification.vendored_code:
         lines.append(_summarize_vendored(repo_path, vp))
@@ -658,12 +763,21 @@ def generate_v2_survey(
     out_root = repo / ".antiquarian"
     modules_dir = out_root / "modules"
     modules_dir.mkdir(parents=True, exist_ok=True)
+    expected_slugs = {module_slug(m) for m in guide_bodies}
+    for stale_md in modules_dir.glob("*.md"):
+        if stale_md.stem not in expected_slugs:
+            stale_md.unlink()
 
     module_paths: dict[str, Path] = {}
     for mod_name, body in guide_bodies.items():
         mod_path = modules_dir / f"{module_slug(mod_name)}.md"
         mod_path.write_text(
-            _format_module_document(mod_name, body, per_mod_mysteries[mod_name]),
+            _format_module_document(
+                mod_name,
+                body,
+                per_mod_mysteries[mod_name],
+                classification.modules.get(mod_name, ()),
+            ),
             encoding="utf-8",
         )
         module_paths[mod_name] = mod_path

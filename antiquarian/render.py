@@ -952,7 +952,7 @@ def render_swimlane(
     ]
 
     chart_top = margin_top
-    chart_bottom = margin_top + row_h * len(lanes)
+    chart_bottom = margin_top + row_h * len(visible_lanes)
     parts.extend(
         _render_dormancy_hatch(
             timeline, axis["scale"], margin_left, chart_top, chart_bottom, labels=True

@@ -304,11 +304,15 @@ def _format_why_document(
     parent_slug: str | None,
     body: str,
 ) -> str:
+    cleaned = body.strip()
+    if cleaned.startswith("# ") and not cleaned.startswith("## "):
+        _, _, cleaned = cleaned.partition("\n")
+        cleaned = cleaned.strip()
     label = f"{file_path}:{symbol}" if symbol else file_path
     nav = ["[← Repo Summary](../index.md)"]
     if parent_slug:
         nav.append(f"[Parent Module](../modules/{parent_slug}.md)")
-    lines = [" · ".join(nav), "", f"# Deep Dive: `{label}`", "", body.strip()]
+    lines = [" · ".join(nav), "", f"# Deep Dive: `{label}`", "", cleaned]
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -331,6 +335,23 @@ def _append_backlink_to_parent_module(
     mod_doc_path.write_text(updated, encoding="utf-8")
 
 
+def _resolve_parent_module_doc(repo: Path, file_path: str) -> tuple[str, Path]:
+    """Locate the generated ``modules/<slug>.md`` owning ``file_path``."""
+    modules_dir = repo / ".antiquarian" / "modules"
+    if modules_dir.is_dir():
+        needle = f"`{file_path}`"
+        for md_path in sorted(modules_dir.glob("*.md")):
+            head_chunk = "\n".join(md_path.read_text(encoding="utf-8").splitlines()[:8])
+            if "*Files:*" in head_chunk and needle in head_chunk:
+                return md_path.stem, md_path
+
+    mod_slug = module_slug(_module_key_for_path(file_path))
+    mod_doc_path = modules_dir / f"{mod_slug}.md"
+    if not mod_doc_path.is_file() and (modules_dir / "root.md").is_file():
+        return "root", modules_dir / "root.md"
+    return mod_slug, mod_doc_path
+
+
 def generate_why_dossier(
     repo_path: str | Path,
     target: str,
@@ -346,15 +367,7 @@ def generate_why_dossier(
     file_path, symbol = parse_why_target(target, repo)
     source = _read_head_text(repo, file_path)
 
-    mod_name = _module_key_for_path(file_path)
-    mod_slug = module_slug(mod_name)
-    mod_doc_path = repo / ".antiquarian" / "modules" / f"{mod_slug}.md"
-    if (
-        not mod_doc_path.is_file()
-        and (repo / ".antiquarian" / "modules" / "root.md").is_file()
-    ):
-        mod_slug = "root"
-        mod_doc_path = repo / ".antiquarian" / "modules" / "root.md"
+    mod_slug, mod_doc_path = _resolve_parent_module_doc(repo, file_path)
 
     raw_parent = (
         mod_doc_path.read_text(encoding="utf-8").split("## On-Demand File Dossiers", 1)[

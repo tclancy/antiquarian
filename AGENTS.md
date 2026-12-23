@@ -18,35 +18,45 @@ Authoritative docs live at `/Users/tom/Documents/notes/tclancy/Work/Antiquarian/
 
 ```
 antiquarian/
-├── cli.py          # Typer entry points: story, survey, files, render
-├── pipeline.py     # Orchestration (generate_file_story, generate_codebase_survey)
-├── mining.py       # PyDriller — uses `git log --follow` (NO --reverse, see #13)
-├── prs.py          # gh CLI integration for PR enrichment
-├── narrative.py    # `claude -p` subprocess + size-aware compressor (#36)
+├── cli.py          # Typer entry points: survey, why, render, story, files, gallery
+├── pipeline.py     # Orchestration & v1/v2 broadsheet routing
+├── mining.py       # Single-pass `git log --reverse -M --numstat` (v2) + PyDriller `--follow` (v1)
+├── admissions.py   # Comment & docstring TODO/FIXME/HACK/XXX/ASSUMPTION extractor (AST + tokenize)
+├── triage.py       # Stage-0 file triage, adaptive module partitioning, budgets, Top-K diff selector
+├── dossiers.py     # Progressive v2 synthesis (`index.md`, `modules/*.md`, `mysteries.md`, `answers.md`)
+├── why.py          # On-demand file & symbol (`git log -L`) Why deep dives (`antiquarian why`)
+├── prs.py          # Batched `gh api graphql` PR + closing-Issue enrichment (50 SHAs/call)
+├── narrative.py    # Legacy v1 `claude -p` prompt builder + size-aware compressor (#36)
 ├── selection.py    # File selection (allow/block, --include/--exclude/--only)
-├── cache.py        # SQLite at <repo>/.antiquarian/cache.db; key=(commit_sha, file_path)
-├── profile.py      # build_author_baselines, build_regions, build_co_changes
-├── render_data.py  # Pull cache.db + stories into a render-ready dict (#40)
-├── render.py       # Antiquarian broadsheet — hand-rolled SVG (#40)
-├── todos.py        # TODO/FIXME extraction via git blame
-├── models.py       # CommitFeatures, AuthorBaseline, RegionDefinition, CoChange, …
-└── backends.py     # Git backend abstraction
+├── cache.py        # SQLite at <repo>/.antiquarian/cache.db (v2 normalized tables + v1 commit_features)
+├── profile.py      # build_acts, build_author_baselines, build_regions, build_co_changes
+├── render_data.py  # Pull cache.db + v2/v1 artifacts into a render-ready dict (#40)
+├── render_v2.py    # Derived v2 broadsheet + `[F*]`/`[R*]`/`[G*]`/`[M*]` inquiry cards
+├── render.py       # Shared SVG atoms (time spine, lossy hatching, swimlane, marginalia)
+├── todos.py        # Legacy v1 regex TODO/FIXME extraction via git blame
+├── models.py       # MinedCommit, FileTouch, PrIssueRecord, CodeAdmission, CommitFeatures, …
+└── backends.py     # AI backends (`google-ai` default via Gemini API / `agy --print`, anthropic-sdk, ollama, exo, claude-p)
 
-verification/       # Z3 specs — 21 invariants proven (#22)
+verification/       # Z3 specs — 26 invariants proven (#22)
 tests/              # pytest + Hypothesis (profiles: dev=30, ci=100, fuzz=1k, nightly=10k)
 docs/               # Public canon — ethos, architecture, prior-art, visual-vocabulary, notes
 ```
 
-## Survey output structure
+## Survey output structure (v2)
 
-Synthesis produces five sections: (1) Files surveyed, (2) Cross-file arcs, (3) Coupling/divergence, (4) Where the channel went dark, (5) Dramatis Personae.
+`antiquarian survey` produces a progressive, linked Markdown tree under `<repo>/.antiquarian/` (`1 + len(modules)` single-turn LLM calls, digest-cached):
+1. **`index.md` ("The History of What", `<= 450` words):** Pitch vs. `HEAD` reality, structural Acts, Dramatis Personae, and drill-down routing links.
+2. **`modules/<slug>.md` ("The History of Why"):** `HEAD`-backward field guides per module with proportional word budgets, `[F*]` Chesterton's Fences, `[R*]` Scars & Regressions, `[G*]` Graveyard of Abandoned Ideas, and co-change/test couplings.
+3. **`mysteries.md`:** Numbered `[M1..Mn]` unsolved anomalies with surviving evidence and competing hypotheses. Maintainers can answer items in optional `.antiquarian/answers.md` to fold oral history into documented Fences on subsequent runs.
+4. **`files/<safe_name>.md` (on demand via `antiquarian why <file[:symbol]>`):** File-level or symbol-level (`git log -L`) deep dives, backlinked from their parent module guide.
 
 ## Commands
 
 ```bash
-uv run antiquarian story <file>           # MVP per-file narrative
-uv run antiquarian survey                 # multi-file synthesis
-uv run antiquarian render                 # broadsheet HTML (reads existing cache/stories)
+uv run antiquarian survey                 # progressive v2 survey (index.md, modules/*.md, mysteries.md)
+uv run antiquarian why <file[:symbol]>    # on-demand file or function/class Why deep dive
+uv run antiquarian render                 # derived HTML+SVG broadsheet & inquiry cards
+uv run antiquarian story <file>           # legacy v1 single-file chronological narrative
 uv run antiquarian files                  # show file selection
 uv run pytest                             # default Hypothesis profile=dev
 HYPOTHESIS_PROFILE=ci uv run pytest       # CI profile
