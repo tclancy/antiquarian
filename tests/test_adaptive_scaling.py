@@ -21,6 +21,7 @@ from antiquarian.pipeline import render_broadsheet_site
 from antiquarian.triage import (
     classify_repo_files,
     partition_package_files,
+    redact_sensitive_literals,
     select_inflection_diffs,
 )
 from antiquarian.why import generate_why_dossier
@@ -491,3 +492,134 @@ class TestPromptScalingAndMultiModuleRouting:
             / "httpx___client.py__send_request.html"
         ).read_text(encoding="utf-8")
         assert f'href="../modules/{expected_slug}.html"' in why_html
+
+
+class TestLegacyWebRepoTriageAndRedaction:
+    def test_legacy_django_svn_artifacts_triaged_out_of_active_modules(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "ge_mini"
+        repo.mkdir()
+        _git(repo, "init")
+        _git(repo, "config", "user.name", "Tom Clancy")
+        _git(repo, "config", "user.email", "tclancy@example.com")
+
+        (repo / ".idea").mkdir()
+        (repo / ".idea" / "misc.xml").write_text("<project/>\n", encoding="utf-8")
+
+        (repo / "sphinx" / "_build" / "html").mkdir(parents=True)
+        (repo / "sphinx" / "conf.py").write_text("project = 'ge'\n", encoding="utf-8")
+        (repo / "sphinx" / "_build" / "html" / "index.html").write_text(
+            "<html>" + ("line\n" * 120) + "</html>\n", encoding="utf-8"
+        )
+
+        (repo / "includes" / "grappelli").mkdir(parents=True)
+        (repo / "includes" / "grappelli" / "jquery-1.7.2.min.js").write_text(
+            "/*! jQuery v1.7.2 */" + ("a=1;" * 800) + "\n", encoding="utf-8"
+        )
+        (repo / "includes" / "grappelli" / "plugin.js").write_text(
+            "/* Copyright (c) 2011 Patrick Kranzlmueller */\n"
+            + ("function init() { return 1; }\n" * 30),
+            encoding="utf-8",
+        )
+
+        (repo / "measurements" / "migrations").mkdir(parents=True)
+        (repo / "measurements" / "migrations" / "0001_initial.py").write_text(
+            "class Migration:\n    pass\n", encoding="utf-8"
+        )
+        (repo / "measurements" / "fixtures").mkdir()
+        (repo / "measurements" / "fixtures" / "heat-pumps.json").write_text(
+            '[{"pk": 1}]\n' * 100, encoding="utf-8"
+        )
+        (repo / "measurements" / "live_responses").mkdir()
+        (repo / "measurements" / "live_responses" / "Thompson-2012.xml").write_text(
+            "<xml/>\n" * 120, encoding="utf-8"
+        )
+        (repo / "measurements" / "testfiles").mkdir()
+        (repo / "measurements" / "testfiles" / "sample.xml").write_text(
+            "<sample/>\n", encoding="utf-8"
+        )
+        (repo / "measurements" / "models.py").write_text(
+            "class Install:\n    pass\n", encoding="utf-8"
+        )
+        (repo / "measurements" / "views.py").write_text(
+            "def dashboard():\n    return 200\n", encoding="utf-8"
+        )
+
+        (repo / "templates" / "console").mkdir(parents=True)
+        (repo / "templates" / "console" / "data.html").write_text(
+            "<div>\n" + ("<span>row</span>\n" * 150) + "</div>\n", encoding="utf-8"
+        )
+
+        _git(repo, "add", "-f", ".")
+        _git(repo, "commit", "-m", "Imported from SVN by Bitbucket")
+
+        tracked = (
+            subprocess.run(
+                ["git", "-C", str(repo), "ls-files"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            .stdout.strip()
+            .splitlines()
+        )
+        commits = mine_repo_history(repo)
+        cls = classify_repo_files(repo, tracked, commits)
+
+        assert {
+            "includes/grappelli/jquery-1.7.2.min.js",
+            "includes/grappelli/plugin.js",
+        } <= set(cls.vendored_code)
+        assert "measurements/testfiles/sample.xml" in cls.test_files
+        assert {
+            ".idea/misc.xml",
+            "sphinx/conf.py",
+            "sphinx/_build/html/index.html",
+            "measurements/migrations/0001_initial.py",
+            "measurements/fixtures/heat-pumps.json",
+            "measurements/live_responses/Thompson-2012.xml",
+            "templates/console/data.html",
+        } <= set(cls.boilerplate)
+        assert cls.modules == {
+            "measurements": ("measurements/models.py", "measurements/views.py")
+        }
+
+    def test_redact_sensitive_literals_masks_secrets_in_prompts_and_diffs(
+        self, tmp_path: Path
+    ) -> None:
+        raw = (
+            'TIME_ZONE = "America/New_York"\n'
+            'SECRET_KEY = "raw-django-secret-value-999"\n'
+            "AWS_KEY = 'AKIAFAKEKEY987654321'\n"
+            'EMAIL_HOST_PASSWORD = "smtp-plain-password"\n'
+        )
+        redacted = redact_sensitive_literals(raw)
+        assert "America/New_York" in redacted
+        assert "SECRET_KEY" in redacted
+        assert "AWS_KEY" in redacted
+        assert "EMAIL_HOST_PASSWORD" in redacted
+        assert "raw-django-secret-value-999" not in redacted
+        assert "AKIAFAKEKEY987654321" not in redacted
+        assert "smtp-plain-password" not in redacted
+        assert "[REDACTED_BY_ANTIQUARIAN]" in redacted
+
+        repo = tmp_path / "sec_repo"
+        repo.mkdir()
+        _git(repo, "init")
+        _git(repo, "config", "user.name", "Dev")
+        _git(repo, "config", "user.email", "dev@example.com")
+        (repo / "settings.py").write_text(raw, encoding="utf-8")
+        _git(repo, "add", "settings.py")
+        _git(repo, "commit", "-m", "initial settings")
+
+        commits = mine_repo_history(repo)
+        cls = classify_repo_files(repo, ["settings.py"], commits)
+        diffs = select_inflection_diffs(repo, ("settings.py",), commits)
+        mod_prompt = _build_module_user_prompt(
+            repo, "root", ("settings.py",), cls, commits, (), diffs, {}, ()
+        )
+        assert "raw-django-secret-value-999" not in mod_prompt
+        assert "AKIAFAKEKEY987654321" not in mod_prompt
+        assert "smtp-plain-password" not in mod_prompt
+        assert "[REDACTED_BY_ANTIQUARIAN]" in mod_prompt

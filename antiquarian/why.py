@@ -31,6 +31,7 @@ from antiquarian.dossiers import (
 from antiquarian.triage import (
     _module_key_for_path,
     _read_head_text,
+    redact_sensitive_literals,
     select_inflection_diffs,
 )
 
@@ -224,9 +225,13 @@ def _build_symbol_prompt(
     oral_text: str,
 ) -> str:
     start, end = span
+    safe_source = redact_sensitive_literals(source)
+    safe_log = redact_sensitive_literals(line_log)
     snippet = "\n".join(
         f"{line_no:4d} | {ln}"
-        for line_no, ln in enumerate(source.splitlines()[start - 1 : end], start=start)
+        for line_no, ln in enumerate(
+            safe_source.splitlines()[start - 1 : end], start=start
+        )
     )
     parts = [
         f"# Symbol Deep Dive: `{file_path}:{symbol}` (lines {start}–{end}) in `{repo_path.name}`",
@@ -241,7 +246,7 @@ def _build_symbol_prompt(
     parts.extend(
         [
             f"\n## 3. Exact `git log --reverse -L {start},{end}:{file_path}` Trace",
-            f"```diff\n{line_log[:18000]}\n```",
+            f"```diff\n{safe_log[:18000]}\n```",
         ]
     )
     return "\n".join(parts)
@@ -266,8 +271,9 @@ def _build_file_prompt(
         pr_records=pr_records,
         top_k=15,
     )
+    safe_source = redact_sensitive_literals(source)
     numbered = "\n".join(
-        f"{i:4d} | {ln}" for i, ln in enumerate(source.splitlines()[:600], 1)
+        f"{i:4d} | {ln}" for i, ln in enumerate(safe_source.splitlines()[:600], 1)
     )
     parts = [
         f"# File Deep Dive: `{file_path}` in `{repo_path.name}`",

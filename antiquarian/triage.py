@@ -61,7 +61,50 @@ _BOILERPLATE_SUFFIXES = (
     ".lock",
     ".pbxproj",
 )
-_STATIC_MARKUP_SUFFIXES = (".html", ".htm", ".css", ".svg")
+_STATIC_MARKUP_SUFFIXES = (".html", ".htm", ".css", ".svg", ".less", ".scss")
+_CODE_SOURCE_SUFFIXES = (
+    ".py",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".go",
+    ".rs",
+    ".rb",
+    ".java",
+    ".swift",
+    ".c",
+    ".cc",
+    ".cpp",
+    ".h",
+)
+_BOILERPLATE_DIRS = frozenset(
+    {
+        ".idea",
+        ".vscode",
+        "_build",
+        "sphinx",
+        "migrations",
+        "south_migrations",
+        "fixtures",
+        "live_responses",
+    }
+)
+_VENDOR_PATH_SEGMENTS = frozenset(
+    {
+        "vendor",
+        "vendors",
+        "node_modules",
+        "bower_components",
+        "third_party",
+        "third-party",
+        "grappelli",
+        "tinymce",
+        "jqplot",
+        "fancybox",
+        "helpdesk",
+    }
+)
 _CONTEXT_DOC_PREFIXES = (
     "readme",
     "notes",
@@ -75,6 +118,13 @@ _CONTEXT_DOC_PREFIXES = (
     "architecture",
 )
 _AUTHOR_DECL_RE = re.compile(r"""^__author__\s*=\s*['"]([^'"]+)['"]""", re.MULTILINE)
+_COPYRIGHT_HEADER_RE = re.compile(
+    r"(?:Copyright\s*\(c\)\s*[0-9,\s-]+\s*|@author\s+)([A-Z][A-Za-z0-9 ._-]{3,40})"
+)
+_SENSITIVE_ASSIGN_RE = re.compile(
+    r"(^[+-]?\s*[A-Za-z0-9_]*(?:SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|AWS_KEY|AWS_ID|ACCESS_KEY|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN)[A-Za-z0-9_]*\s*[:=]\s*)(['\"])([^'\"\n]{4,})\2",
+    re.IGNORECASE | re.MULTILINE,
+)
 _ISSUE_MENTION_RE = re.compile(r"(?:^|\s)#\d+\b")
 _EXPLICIT_REVERT_RE = re.compile(
     r'^(?:Revert "|revert:\s)|Reverts? commit [0-9a-f]{7,}',
@@ -146,9 +196,24 @@ def _read_head_text(repo_path: Path, file_path: str) -> str:
     return proc.stdout
 
 
+def redact_sensitive_literals(text: str) -> str:
+    """Replace literal RHS values of credential-shaped assignments with a placeholder."""
+    return _SENSITIVE_ASSIGN_RE.sub(r"\1\2[REDACTED_BY_ANTIQUARIAN]\2", text)
+
+
+def _has_vendor_segment(file_path: str) -> bool:
+    parts = file_path.lower().split("/")
+    if any(p in _VENDOR_PATH_SEGMENTS for p in parts[:-1]):
+        # Keep app-owned templates/helpdesk HTML in boilerplate rather than vendored code
+        return parts[0] != "templates"
+    return False
+
+
 def _is_boilerplate_file(file_path: str, content: str) -> bool:
     parts = file_path.lower().split("/")
     name = parts[-1]
+    if any(p in _BOILERPLATE_DIRS for p in parts[:-1]):
+        return True
     if parts[0] == ".github":
         if len(parts) > 1 and parts[1] in {"workflows", "issue_template", "actions"}:
             return True
@@ -166,7 +231,11 @@ def _is_boilerplate_file(file_path: str, content: str) -> bool:
 
 
 def _is_context_doc(file_path: str) -> bool:
+    if _has_vendor_segment(file_path):
+        return False
     parts = file_path.lower().split("/")
+    if any(p in _BOILERPLATE_DIRS for p in parts[:-1]):
+        return False
     name = parts[-1]
     stem = os.path.splitext(name)[0]
     if parts[0] == ".github" and (
@@ -182,26 +251,58 @@ def _is_context_doc(file_path: str) -> bool:
 def _is_test_file(file_path: str) -> bool:
     parts = file_path.lower().split("/")
     name = parts[-1]
-    if parts[0] in {"tests", "test", "__tests__", "spec"} or "tests" in parts[:-1]:
+    test_dirs = {
+        "tests",
+        "test",
+        "__tests__",
+        "spec",
+        "testfiles",
+        "test_files",
+        "testdata",
+        "test_data",
+    }
+    if parts[0] in test_dirs or any(p in test_dirs for p in parts[:-1]):
         return True
-    return name.startswith("test_") or name.endswith(
-        ("_test.py", "_test.go", ".test.ts", ".test.js", ".spec.ts", ".spec.js")
+    return (
+        name == "tests.py"
+        or name.startswith("test_")
+        or name.endswith(
+            ("_test.py", "_test.go", ".test.ts", ".test.js", ".spec.ts", ".spec.js")
+        )
     )
 
 
 def _is_vendored_file(
     file_path: str, content: str, commits: Sequence[MinedCommit]
 ) -> bool:
+    lower_path = file_path.lower()
+    name = os.path.basename(lower_path)
+    if _has_vendor_segment(file_path):
+        return True
+    if name.endswith((".min.js", ".min.css", ".pack.js")) or name.startswith("jquery"):
+        return True
+    lines = content.splitlines()
+    if name.endswith((".js", ".css")) and any(len(ln) > 500 for ln in lines[:30]):
+        return True
+
     touching = [
         c for c in commits if any(ft.file_path == file_path for ft in c.file_touches)
     ]
+    git_authors = {c.author.lower() for c in touching}
     declared = _AUTHOR_DECL_RE.search(content)
     if declared and touching:
         decl_lower = declared.group(1).lower()
-        git_authors = {c.author.lower() for c in touching}
         if not any(a in decl_lower or decl_lower in a for a in git_authors):
             return True
-    if len(touching) == 1 and len(commits) >= 5 and len(content.splitlines()) >= 200:
+
+    header_sample = "\n".join(lines[:35])
+    copy_m = _COPYRIGHT_HEADER_RE.search(header_sample)
+    if copy_m and touching and name.endswith((".js", ".css")):
+        owner = copy_m.group(1).strip().lower()
+        if not any(a in owner or owner in a for a in git_authors):
+            return True
+
+    if len(touching) == 1 and len(commits) >= 5 and len(lines) >= 200:
         touch = next(ft for ft in touching[0].file_touches if ft.file_path == file_path)
         if touch.deletions == 0 and touch.additions >= 200:
             return True
@@ -363,7 +464,7 @@ def _cluster_flat_siblings(
             if not candidates:
                 continue
             best_aff, _, best_j = max(candidates)
-            if best_aff > 0 or len(clusters) > 4:
+            if best_aff > 0 or len(c) == 1 or c_loc(c) < 250:
                 lo, hi = min(i, best_j), max(i, best_j)
                 clusters[lo] = sorted(clusters[lo] + clusters[hi])
                 clusters.pop(hi)
@@ -385,19 +486,28 @@ def partition_package_files(
     if not file_sources:
         return {}
     locs = {fp: len(src.splitlines()) for fp, src in file_sources.items()}
-    if len(file_sources) <= 8 and sum(locs.values()) <= 2400:
+    total_loc = sum(locs.values())
+    if total_loc <= 450 or (len(file_sources) <= 8 and total_loc <= 2400):
         return {pkg: tuple(sorted(file_sources))}
 
     prefix = f"{pkg}/"
-    subpkgs: dict[str, list[str]] = defaultdict(list)
+    raw_subpkgs: dict[str, list[str]] = defaultdict(list)
     flat_files: list[str] = []
     for fp in sorted(file_sources):
         rel = fp[len(prefix) :] if fp.startswith(prefix) else fp
         if "/" in rel:
             sub = rel.split("/", 1)[0]
-            subpkgs[f"{pkg}/{sub}"].append(fp)
+            raw_subpkgs[f"{pkg}/{sub}"].append(fp)
         else:
             flat_files.append(fp)
+
+    subpkgs: dict[str, list[str]] = {}
+    for sub_k, sub_v in sorted(raw_subpkgs.items()):
+        sub_loc = sum(locs[f] for f in sub_v)
+        if len(sub_v) >= 2 or sub_loc >= 250:
+            subpkgs[sub_k] = sub_v
+        else:
+            flat_files.extend(sub_v)
 
     result: dict[str, tuple[str, ...]] = {
         sub_k: tuple(sorted(sub_v)) for sub_k, sub_v in sorted(subpkgs.items())
@@ -433,9 +543,12 @@ def classify_repo_files(
     by_module: dict[str, list[str]] = defaultdict(list)
     sources: dict[str, str] = {}
 
+    has_code_files = any(fp.lower().endswith(_CODE_SOURCE_SUFFIXES) for fp in files)
+
     for fp in sorted(files):
         content = _read_head_text(repo, fp)
         sources[fp] = content
+        lower_fp = fp.lower()
         if _is_context_doc(fp):
             context_docs.append(fp)
         elif _is_boilerplate_file(fp, content):
@@ -444,6 +557,11 @@ def classify_repo_files(
             vendored.append(fp)
         elif _is_test_file(fp):
             test_files.append(fp)
+        elif has_code_files and (
+            lower_fp.endswith(_STATIC_MARKUP_SUFFIXES)
+            or lower_fp.startswith("templates/")
+        ):
+            boilerplate.append(fp)
         else:
             by_module[_module_key_for_path(fp)].append(fp)
 
@@ -454,6 +572,18 @@ def classify_repo_files(
             h_locs = [len(sources[f].splitlines()) for f in h_files]
             if sum(h_locs) < 250 and max(h_locs, default=0) < 60:
                 boilerplate.extend(by_module.pop(helper_dir))
+
+    # Fold ultra-tiny 1-file <=25-LoC non-code container/config folders into deploy or root
+    if len(by_module) > 1 and ("deploy" in by_module or "root" in by_module):
+        for mod_k in list(by_module.keys()):
+            if mod_k in {"root", "deploy"} or len(by_module[mod_k]) != 1:
+                continue
+            only_fp = by_module[mod_k][0]
+            if not only_fp.lower().endswith(_CODE_SOURCE_SUFFIXES) and (
+                len(sources[only_fp].splitlines()) <= 25
+            ):
+                dest = "deploy" if "deploy" in by_module else "root"
+                by_module[dest].extend(by_module.pop(mod_k))
 
     # Fallback: if a repo contains exclusively test files, keep them as an active module
     if not by_module and test_files:
@@ -614,7 +744,7 @@ def _fetch_module_patches(
             errors="replace",
             check=False,
         ).stdout.strip()
-        patches[path] = out
+        patches[path] = redact_sensitive_literals(out)
     return patches
 
 
