@@ -8,29 +8,36 @@ The point isn't another git-history visualizer. The point is the **why**: why wa
 
 ## Status
 
-Early. The MVP `antiquarian story <file>`, `antiquarian survey`, and `antiquarian render` commands are shipping per-file and multi-file narratives plus a hand-rolled SVG broadsheet, passing eyeball-tests on three repos (`itguy`, `BetterBlue`, `comictagger`). The multi-pass codebase examination ("Parliament of Owls") is in progress.
+Antiquarian v2 ships a progressive, `HEAD`-backward archaeological pipeline:
 
-Local-first by design — narrative synthesis goes through `claude -p` rather than burning API credits while the idea is still proving itself out.
+- **`antiquarian survey`** — mines git history in a single pass, enriches PRs and closing issues via batched GraphQL, partitions active code into architectural modules (skipping boilerplate and vendored drops), and writes a concise linked Markdown tree (`1 + len(modules)` single-turn LLM calls, digest-cached):
+  - `.antiquarian/index.md` — 1-screen **History of What** (`<= 450` words)
+  - `.antiquarian/modules/<slug>.md` — **History of Why** field guides (`[F*]` Chesterton's Fences, `[R*]` Scars & Regressions, `[G*]` Graveyard)
+  - `.antiquarian/mysteries.md` — `[M1..Mn]` Unsolved Mysteries (resolved via optional `.antiquarian/answers.md` oral history)
+- **`antiquarian why <file[:symbol]>`** — on-demand file or function/class (`git log -L`) deep dives written to `.antiquarian/files/`
+- **`antiquarian render`** — zero-CDN, static-complete HTML+SVG broadsheet and inquiry cards under `.antiquarian/render/`
 
 ### Choosing an AI backend
 
-Synthesis is pluggable (#91). Pick a backend with `--backend` on `story`/`survey`,
+Synthesis is pluggable (#91). Pick a backend with `--backend` on `survey`/`why`/`story`,
 or set `ANTIQUARIAN_BACKEND`; precedence is `--backend` flag → env var → default.
 
 | Backend | Select with | Needs |
 |---------|-------------|-------|
-| `claude-p` *(default)* | nothing | the `claude` CLI on PATH |
-| `anthropic-sdk` | `--backend anthropic-sdk` | `pip install antiquarian[anthropic]` + `ANTHROPIC_API_KEY` |
-| `ollama` | `--backend ollama` | `pip install antiquarian[ollama]` + a running `ollama serve` |
-| `exo` | `--backend exo` | `pip install antiquarian[exo]` + a running [Exo](https://github.com/exo-explore/exo) cluster |
+| `google-ai` *(default)* | nothing | `GEMINI_API_KEY` / `GOOGLE_API_KEY` (REST API), or `agy` CLI on PATH (`agy --print`) |
+| `anthropic-sdk` | `--backend anthropic-sdk` | `uv sync --extra anthropic` + `ANTHROPIC_API_KEY` |
+| `ollama` | `--backend ollama` | `uv sync --extra ollama` + a running `ollama serve` |
+| `exo` | `--backend exo` | `uv sync --extra exo` + a running [Exo](https://github.com/exo-explore/exo) cluster |
+| `claude-p` | `--backend claude-p` | the `claude` CLI on PATH (single-turn `--tools ""`) |
 
 ```bash
-antiquarian story src/main.py --backend anthropic-sdk     # BYO API key
+antiquarian survey                                        # default google-ai backend
+antiquarian why httpx/_client.py:Client.send              # symbol-level Why deep dive
 ANTIQUARIAN_BACKEND=ollama antiquarian survey             # local model
-antiquarian story src/main.py --backend exo               # your own device cluster
+antiquarian survey --backend anthropic-sdk                # BYO Anthropic API key
 ```
 
-Models are overridable: `ANTIQUARIAN_ANTHROPIC_MODEL` (default `claude-sonnet-4-6`),
+Models are overridable: `ANTIQUARIAN_GOOGLE_MODEL` (default `gemini-2.5-pro` on REST API; `ANTIQUARIAN_AGY_MODEL` on `agy --print`), `ANTIQUARIAN_ANTHROPIC_MODEL` (default `claude-sonnet-4-6`),
 `ANTIQUARIAN_OLLAMA_MODEL` (default `llama3.1`), and `ANTIQUARIAN_EXO_MODEL`
 (default `llama-3.2-3b`). Exo talks OpenAI-over-HTTP; point it at another node
 with `ANTIQUARIAN_EXO_BASE_URL` (default `http://localhost:52415/v1`). API keys
@@ -51,9 +58,9 @@ Then, from any repo:
 ```bash
 cd /path/to/some/other/repo
 
-antiquarian story src/main.py        # per-file narrative
-antiquarian survey                   # multi-file synthesis
-antiquarian render                   # broadsheet HTML
+antiquarian survey                           # progressive v2 survey (index, modules, mysteries)
+antiquarian why src/main.py:handle_request   # on-demand file or symbol Why deep dive
+antiquarian render                           # self-contained HTML+SVG broadsheet
 ```
 
 Output lands under `<that-repo>/.antiquarian/`. After a `git pull` here, `uv tool upgrade antiquarian` if entry-point shims got stale (rarely needed for editable installs).
