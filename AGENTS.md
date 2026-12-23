@@ -2,7 +2,7 @@
 
 The story of a codebase over time. Reconstruct the **why** behind code from the artifacts the forward dev process leaves behind: commits, PR descriptions, TODOs, co-change patterns.
 
-Authoritative docs live at `/Users/tom/Documents/notes/tclancy/Dispatch/Projects/Antiquarian/` (Obsidian). Read those first when planning anything structural — issue **#60** ports them into `/docs` but until that lands, the Obsidian folder is canonical. Most recent state-of-the-world: `CONTINUATION.md` in that folder.
+Authoritative docs live at `/Users/tom/Documents/notes/tclancy/Work/Antiquarian/` (Obsidian). Read those first when planning anything structural — issue **#60** ports them into `/docs` but until that lands, the Obsidian folder is canonical. Most recent state-of-the-world: `CONTINUATION.md` in that folder.
 
 ## Project ethos (the lens every decision passes through)
 
