@@ -25,6 +25,7 @@ from antiquarian.render import (
     render_timeline_masthead,
     render_todo_strip,
 )
+from antiquarian.triage import _has_vendor_segment
 
 _CARD_HEADING_RE = re.compile(r"^###\s+\[([FRGM]\d+)\]\s+(.+?)\s*$", re.MULTILINE)
 _SECTION_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
@@ -470,7 +471,8 @@ def _render_v2_index_html(
     swimlane_svg = render_swimlane(
         data["swimlane"], timeline, data["file_lifespans"], arc_lookup={}
     )
-    todo_svg = render_todo_strip(data["todos"], timeline)
+    active_todos = [t for t in data["todos"] if not _has_vendor_segment(t["file_path"])]
+    todo_svg = render_todo_strip(active_todos, timeline)
 
     span_label = ""
     if timeline.get("full_span"):

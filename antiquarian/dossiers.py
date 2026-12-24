@@ -47,6 +47,7 @@ from antiquarian.triage import (
     _read_head_text,
     classify_repo_files,
     compute_word_budget,
+    redact_sensitive_literals,
     select_inflection_diffs,
 )
 
@@ -282,11 +283,12 @@ def _number_lines(source: str, max_lines: int = 700) -> str:
 
 
 def _render_budgeted_head_source(file_path: str, source: str, max_lines: int) -> str:
-    raw_lines = source.splitlines()
-    body = _number_lines(source, max_lines=max_lines)
+    safe_source = redact_sensitive_literals(source)
+    raw_lines = safe_source.splitlines()
+    body = _number_lines(safe_source, max_lines=max_lines)
     if len(raw_lines) <= max_lines or not file_path.endswith(".py"):
         return f"### `{file_path}`\n```\n{body}\n```"
-    outline = _python_ast_outline(source)
+    outline = _python_ast_outline(safe_source)
     if not outline:
         return f"### `{file_path}`\n```\n{body}\n```"
     return (
@@ -296,11 +298,30 @@ def _render_budgeted_head_source(file_path: str, source: str, max_lines: int) ->
 
 
 def _summarize_vendored(repo_path: Path, file_path: str) -> str:
-    text = _read_head_text(repo_path, file_path)
+    text = redact_sensitive_literals(_read_head_text(repo_path, file_path))
     head = "\n".join(text.splitlines()[:45])
     return (
         f"### Vendored `{file_path}` ({len(text.splitlines())} lines)\n```\n{head}\n```"
     )
+
+
+def _summarize_vendored_collection(
+    repo_path: Path, vendored_paths: Sequence[str]
+) -> list[str]:
+    if not vendored_paths:
+        return []
+    if len(vendored_paths) <= 4:
+        return [_summarize_vendored(repo_path, vp) for vp in vendored_paths]
+    by_prefix: dict[str, int] = {}
+    for vp in vendored_paths:
+        parts = vp.split("/")
+        prefix = "/".join(parts[:2]) if len(parts) > 2 else parts[0]
+        by_prefix[prefix] = by_prefix.get(prefix, 0) + 1
+    ranked = sorted(by_prefix.items(), key=lambda kv: (-kv[1], kv[0]))
+    bullets = [f"- `{pref}` ({cnt} vendored files)" for pref, cnt in ranked[:10]]
+    if len(ranked) > 10:
+        bullets.append(f"- *+{len(ranked) - 10} more vendored group(s)*")
+    return bullets
 
 
 def _build_module_user_prompt(
@@ -340,13 +361,18 @@ def _build_module_user_prompt(
 
     if classification.vendored_code:
         parts.append("\n## 2. Vendored Dependencies in Tree")
-        for vp in classification.vendored_code:
-            parts.append(_summarize_vendored(repo_path, vp))
+        parts.extend(
+            _summarize_vendored_collection(repo_path, classification.vendored_code)
+        )
 
     if classification.context_docs:
         parts.append("\n## 3. In-Repo Design Notes & Docs (Excerpts)")
         for dp in classification.context_docs[:6]:
-            excerpt = "\n".join(_read_head_text(repo_path, dp).splitlines()[:80])
+            excerpt = "\n".join(
+                redact_sensitive_literals(_read_head_text(repo_path, dp)).splitlines()[
+                    :80
+                ]
+            )
             parts.append(f"### `{dp}`\n```\n{excerpt}\n```")
 
     if oral_answers:
@@ -523,8 +549,8 @@ def _build_index_user_prompt(
     lines = [
         f"# Repository `{repo_path.name}` ({len(commits)} commits)",
         f"Modules: { {k: list(v) for k, v in classification.modules.items()} }",
-        f"Vendored: {list(classification.vendored_code)}",
-        f"Skipped boilerplate: {list(classification.boilerplate)}",
+        f"Vendored ({len(classification.vendored_code)}): {list(classification.vendored_code[:12])}",
+        f"Skipped boilerplate ({len(classification.boilerplate)}): {list(classification.boilerplate[:12])}",
         "",
         "## Structural Acts & Ground-Truth Milestone Commits Within Each Act",
     ]
@@ -574,10 +600,15 @@ def _build_index_user_prompt(
         lines.append(
             f"- + {len(tail)} long-tail contributor(s): {tail_commits} commits ({tail_share:.0%})"
         )
-    for vp in classification.vendored_code:
-        lines.append(_summarize_vendored(repo_path, vp))
+    if classification.vendored_code:
+        lines.append("\n## Vendored Assets & Libraries")
+        lines.extend(
+            _summarize_vendored_collection(repo_path, classification.vendored_code)
+        )
     for dp in classification.context_docs[:3]:
-        excerpt = "\n".join(_read_head_text(repo_path, dp).splitlines()[:40])
+        excerpt = "\n".join(
+            redact_sensitive_literals(_read_head_text(repo_path, dp)).splitlines()[:40]
+        )
         lines.append(f"## `{dp}`\n```\n{excerpt}\n```")
     lines.append("\n## Module Role Summaries")
     for mod, guide in module_guides.items():
