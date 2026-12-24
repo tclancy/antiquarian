@@ -68,7 +68,7 @@ uv run pre-commit run --all-files         # ruff + standard hooks
 - **Python 3.13+, uv only.** Never `pip` / `poetry`. Use `uv add` / `uv run`.
 - **Pre-commit + pre-push are enforced.** After clone: `uv run pre-commit install && uv run pre-commit install --hook-type pre-push`. The pre-push hook runs `pytest` — bots and humans must pass tests before pushing (closes #59).
 - **Voice rules apply to commits and PR bodies too**, not just narrative output. No "fixed dumb bug" energy.
-- **Branch prefix `claude/`** for agent work. Tom uses unprefixed branches.
+- **Branch prefix `agents/`** for agent work. Tom uses unprefixed branches.
 - **Mint dispatch-bot token before any GitHub op** (`eval "$(dispatch mint-token 2>/dev/null)" || true`) so attribution stays clean.
 - **Cache is keyed by `(commit_sha, file_path)`.** Schema changes need migrations — see PR #57 for the pattern.
 - **Project-native UIDs alongside backend identifiers** (git SHA, jj change-id) — added day-one, painful to retrofit.
